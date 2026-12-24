@@ -42,6 +42,91 @@ def send_message_to_agent(user_message):
         # 3. Extract and display the response text
         # 4. Check for and display any citations
         # Your code will go here
+        # Connect to the project and agent
+        credential = DefaultAzureCredential(
+            exclude_environment_credential=True,
+            exclude_managed_identity_credential=True
+        )
+        project_client = AIProjectClient(
+            credential=credential,
+            endpoint=project_endpoint
+        )
+        
+
+        # Get the OpenAI client
+        openai_client = project_client.get_openai_client()
+
+        # Get the agent
+        agent = project_client.agents.get(agent_name=agent_name)
+        print(f"Connected to agent: {agent.name} (id: {agent.id})\n")
+
+        # Create a new conversation
+        conversation = openai_client.conversations.create(items=[])
+        print(f"Created conversation (id: {conversation.id})\n")
+
+        # Add user message to the conversation
+        openai_client.conversations.items.create(
+            conversation_id=conversation.id,
+            items=[{"type": "message", "role": "user", "content": user_message}],
+        )
+
+        # Store in conversation history (client-side)
+        conversation_history.append({
+            "role": "user",
+            "content": user_message
+        })
+
+        # Create a response using the agent
+        response = openai_client.responses.create(
+            conversation=conversation.id,
+            extra_body={"agent_reference": {"name": agent.name, "type": "agent_reference"}},
+            input=""
+        )
+
+        # Loop until a response has no pending approval requests (zero, one, or many)
+        while True:
+            approval_requests = [
+                item for item in (getattr(response, "output", None) or [])
+                if getattr(item, "type", None) == "mcp_approval_request"
+            ]
+
+            if not approval_requests:
+                break
+
+            approval_items = []
+            for approval_request in approval_requests:
+                print(f"[Approval required for: {approval_request.name}]\n")
+                print(f"Server: {approval_request.server_label}")
+
+                # Show the tool call arguments for transparency
+                import json
+                try:
+                    args = json.loads(approval_request.arguments)
+                    print(f"Arguments: {json.dumps(args, indent=2)}\n")
+                except Exception:
+                    print(f"Arguments: {approval_request.arguments}\n")
+
+                approval_input = input("Approve this action? (yes/no): ").strip().lower()
+                approved = approval_input in ['yes', 'y']
+                print("Approving action...\n" if approved else "Action denied.\n")
+
+                approval_items.append({
+                    "type": "mcp_approval_response",
+                    "approval_request_id": approval_request.id,
+                    "approve": approved
+                })
+
+            # Send the approval decisions and fetch the next response
+            openai_client.conversations.items.create(
+                conversation_id=conversation.id,
+                items=approval_items
+            )
+
+            response = openai_client.responses.create(
+                conversation=conversation.id,
+                extra_body={"agent_reference": {"name": agent.name, "type": "agent_reference"}},
+                input=""
+            )
 
 
         
